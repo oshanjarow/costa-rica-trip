@@ -337,6 +337,22 @@ h1, h2, h3, h4 {
   flex-shrink: 0;
   padding-top: 2px;
 }
+.drag-handle {
+  flex-shrink: 0;
+  /* generous tap area for phones; negative margins keep the dots where they sit */
+  padding: 11px 8px;
+  margin: -8px -10px -11px -6px;
+  background: none;
+  border: 0;
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: grab;
+  touch-action: none;
+}
+.drag-handle:hover { opacity: 0.9; }
+.drag-handle svg { display: block; width: 12px; height: 18px; fill: currentColor; }
+.sortable-ghost { opacity: 0.35; }
+.sortable-chosen .drag-handle { cursor: grabbing; }
 
 .vote-btn {
   display: flex;
@@ -786,6 +802,7 @@ h1, h2, h3, h4 {
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-app.js";
 import { getDatabase, ref, onValue, runTransaction, push, set } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-database.js";
+import Sortable from "https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/modular/sortable.esm.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCHjknyc-pCmPvJ7kV8gwLXxYOMABJGg90",
@@ -836,6 +853,8 @@ const MONTEVERDE_ACTIVITIES = [
 let votes = {};
 let notes = {};
 let openNoteInput = null;
+let order = {};        // shared activity order per column, e.g. { uvita: [ids...] }
+let dragging = false;  // hold re-renders while a card is being dragged
 // Track which activities this browser has voted for (localStorage, just to toggle the heart)
 let myVotes = JSON.parse(localStorage.getItem('cr-trip-myvotes') || '{}');
 
@@ -849,6 +868,21 @@ onValue(ref(db, 'notes'), (snapshot) => {
   notes = snapshot.val() || {};
   renderAll();
 });
+
+onValue(ref(db, 'order'), (snapshot) => {
+  order = snapshot.val() || {};
+  renderAll();
+});
+
+// Saved ids first (in saved order), then any activities not yet in the saved
+// order, in their original position. Ids no longer in the list are ignored.
+function sortByOrder(activities, key) {
+  const saved = Array.isArray(order[key]) ? order[key] : [];
+  const byId = new Map(activities.map(a => [a.id, a]));
+  const sorted = saved.filter(id => byId.has(id)).map(id => byId.get(id));
+  activities.forEach(a => { if (!saved.includes(a.id)) sorted.push(a); });
+  return sorted;
+}
 
 // ===== VOTING =====
 window.toggleVote = function(activityId) {
@@ -912,8 +946,9 @@ window.toggleArchive = function(btn) {
 };
 
 // ===== RENDER =====
-function renderActivityList(containerEl, activities) {
+function renderActivityList(containerEl, activities, sortable = false) {
   let html = '';
+  const gripIcon = `<svg viewBox="0 0 12 18"><circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/><circle cx="3" cy="9" r="1.5"/><circle cx="9" cy="9" r="1.5"/><circle cx="3" cy="15" r="1.5"/><circle cx="9" cy="15" r="1.5"/></svg>`;
 
   activities.forEach(act => {
     const count = votes[act.id] || 0;
@@ -939,8 +974,9 @@ function renderActivityList(containerEl, activities) {
     const rememberedName = localStorage.getItem('cr-trip-name') || '';
 
     html += `
-      <div class="activity-item">
+      <div class="activity-item" data-id="${act.id}">
         <div class="activity-top">
+          ${sortable ? `<button type="button" class="drag-handle" aria-label="Drag to reorder">${gripIcon}</button>` : ''}
           <div class="activity-info">
             <h4>${act.name}${act.url ? `<a href="${act.url}" target="_blank" class="activity-link">see more ↗</a>` : ''}</h4>
             <div class="desc">${act.desc}</div>
@@ -974,9 +1010,28 @@ function renderActivityList(containerEl, activities) {
 }
 
 function renderAll() {
-  renderActivityList(document.getElementById('uvitaActivities'), UVITA_ACTIVITIES);
+  if (dragging) return;
+  renderActivityList(document.getElementById('uvitaActivities'), sortByOrder(UVITA_ACTIVITIES, 'uvita'), true);
   renderActivityList(document.getElementById('arenalActivities'), ARENAL_ACTIVITIES);
-  renderActivityList(document.getElementById('monteverdeActivities'), MONTEVERDE_ACTIVITIES);
+  renderActivityList(document.getElementById('monteverdeActivities'), sortByOrder(MONTEVERDE_ACTIVITIES, 'monteverde'), true);
+}
+
+// ===== DRAG TO REORDER =====
+// Each column reorders on its own; the new order is saved for everyone.
+function makeSortable(containerId, key) {
+  Sortable.create(document.getElementById(containerId), {
+    handle: '.drag-handle',
+    draggable: '.activity-item',
+    animation: 150,
+    onStart: () => { dragging = true; },
+    onEnd: (evt) => {
+      dragging = false;
+      const ids = [...evt.to.querySelectorAll('.activity-item')].map(el => el.dataset.id);
+      order[key] = ids;
+      set(ref(db, 'order/' + key), ids);
+      renderAll();
+    },
+  });
 }
 
 // ===== INIT =====
@@ -984,6 +1039,8 @@ function renderAll() {
 // notes layer on top once (if) Firebase responds. This way the activities
 // always show even if the database is unreachable.
 renderAll();
+makeSortable('uvitaActivities', 'uvita');
+makeSortable('monteverdeActivities', 'monteverde');
 
 // Side nav scroll tracking
 const sideNavLinks = document.querySelectorAll('.side-nav a');
